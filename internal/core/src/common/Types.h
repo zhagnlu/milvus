@@ -1554,6 +1554,14 @@ class RowType final {
         return columns_element_types_.at(idx);
     }
 
+    const std::string&
+    name_of(uint32_t idx) const {
+        AssertInfo(idx < names_.size(),
+                   "try to get column name from row type with wrong index:{}",
+                   idx);
+        return names_.at(idx);
+    }
+
     size_t
     column_count() const {
         return names_.size();

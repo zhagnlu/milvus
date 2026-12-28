@@ -203,6 +203,66 @@ target_link_libraries(all_tests
         AWS::aws-crt-cpp
         )
 
+# Keep Velox's SIMD and C++ extension requirements local to the adapter.
+option(MILVUS_TEST_VELOX_READER "Build optional Segment Reader integration tests" OFF)
+if(MILVUS_ENABLE_VELOX)
+    add_library(velox_test_objs OBJECT
+        ../velox/VeloxVectorAdapterTest.cpp
+        ../velox/VeloxFilterVectorSearchTest.cpp
+        ../velox/VeloxRealSegmentIntegrationTest.cpp)
+    set_target_properties(velox_test_objs PROPERTIES
+        CXX_STANDARD 20 CXX_EXTENSIONS ON)
+    target_include_directories(velox_test_objs BEFORE PRIVATE
+        ${VELOX_INCLUDE_DIR}
+        ${VELOX_XSIMD_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../velox)
+    target_compile_options(velox_test_objs PRIVATE -march=native)
+    target_compile_definitions(velox_test_objs PRIVATE MILVUS_ENABLE_VELOX)
+    target_link_libraries(velox_test_objs PRIVATE
+        GTest::gtest milvus_conan_deps knowhere milvus-storage)
+
+    add_executable(velox_integration_tests
+        init_gtest.cpp
+        ../src/mmap/MilvusSegmentReaderTest.cpp
+        $<TARGET_OBJECTS:velox_test_objs>)
+    target_link_libraries(velox_integration_tests
+        GTest::gtest
+        GTest::gmock
+        milvus_core
+        milvus_conan_deps
+        knowhere
+        milvus-storage
+        ${VELOX_LIBRARY}
+        AWS::aws-crt-cpp)
+    get_filename_component(_VELOX_TEST_LIB_DIR "${VELOX_LIBRARY}" DIRECTORY)
+    set_target_properties(velox_integration_tests PROPERTIES
+        BUILD_RPATH "$<TARGET_FILE_DIR:milvus_core>;${_VELOX_TEST_LIB_DIR}")
+elseif(MILVUS_TEST_VELOX_READER)
+    find_path(VELOX_INCLUDE_DIR velox/vector/ComplexVector.h REQUIRED)
+    find_path(VELOX_XSIMD_INCLUDE_DIR xsimd/xsimd.hpp REQUIRED)
+    find_library(VELOX_LIBRARY velox REQUIRED)
+    add_library(velox_reader_tests OBJECT
+        ../velox/VeloxVectorAdapter.cpp
+        ../velox/VeloxVectorAdapterTest.cpp
+        ../velox/MilvusConnector.cpp
+        ../velox/MilvusLookupNode.cpp
+        ../velox/MilvusMvccNode.cpp
+        ../velox/MilvusVectorSearchNode.cpp
+        ../velox/MilvusVeloxPlanTranslator.cpp
+        ../velox/MilvusTaskRunner.cpp
+        ../velox/ScalarIndexPushdown.cpp
+        ../velox/VeloxFilterVectorSearchTest.cpp)
+    set_target_properties(velox_reader_tests PROPERTIES
+        CXX_STANDARD 20 CXX_EXTENSIONS ON)
+    target_include_directories(velox_reader_tests BEFORE PRIVATE
+        ${VELOX_INCLUDE_DIR} ${VELOX_XSIMD_INCLUDE_DIR})
+    target_compile_options(velox_reader_tests PRIVATE -march=native)
+    target_link_libraries(velox_reader_tests PRIVATE
+        GTest::gtest milvus_conan_deps knowhere milvus-storage)
+    target_sources(all_tests PRIVATE $<TARGET_OBJECTS:velox_reader_tests>)
+    target_link_libraries(all_tests ${VELOX_LIBRARY})
+endif()
+
 # Link plan parser library using full path and set RPATH
 target_link_options(all_tests PRIVATE "-L${PLANPARSER_LIB_DIR}")
 target_link_libraries(all_tests milvus-planparser-cpp)

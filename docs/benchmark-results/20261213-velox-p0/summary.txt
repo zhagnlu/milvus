@@ -1,0 +1,15 @@
+samples/1.native 337.024
+samples/2.native 338.032
+native median per column 337.369 total median/min/max 337.369 334.662 342.945
+samples/1.local 199.766
+samples/2.local 197.998
+local median per column 198.795 5.439 5.922 total median/min/max 210.253 205.826 218.126
+samples/1.go 275.078
+samples/2.go 279.834
+go median per column 277.75 total median/min/max 277.75 166.518 320.818
+samples/1.merge 107.961
+samples/2.merge 108.069
+merge median per column 108.069 2.009 6.276 total median/min/max 116.816 113.044 125.504
+samples/1.bridge 11.205
+samples/2.bridge 11.401
+bridge median per column 11.303 31.08 total median/min/max 42.654 40.17 49.355

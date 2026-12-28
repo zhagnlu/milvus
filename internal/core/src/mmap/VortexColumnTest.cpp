@@ -38,6 +38,7 @@
 #include "common/StructElementOffsets.h"
 #include "gtest/gtest.h"
 #include "mmap/ChunkedColumnFilter.h"
+#include "mmap/MilvusSegmentReader.h"
 #include "mmap/SparseVortexFileSystem.h"
 #include "milvus-storage/column_groups.h"
 #include "milvus-storage/filesystem/fs.h"
@@ -1583,6 +1584,28 @@ TEST(VortexColumnTest, ScanAndTake) {
     EXPECT_EQ(*take_result->Get<std::string_view>(1).value, "v1");
     EXPECT_EQ(*take_result->Get<std::string_view>(2).value, "v7");
     EXPECT_EQ(*take_result->Get<std::string_view>(3).value, "v15");
+
+    MilvusSegmentReader reader(nullptr,
+                               16,
+                               {{int_column, TargetType::Int32},
+                                {string_column, TargetType::StringView}});
+    int64_t row = 3;
+    reader.Scan(3, 5, 3, [&](int64_t start, const MilvusRecordBatch& batch) {
+        EXPECT_EQ(start, row);
+        const auto& cols = std::get<MilvusRecordBatch::Columns>(batch.data);
+        for (int64_t i = 0; i < batch.num_rows; ++i, ++row) {
+            EXPECT_EQ(cols[0].values.data_as<int32_t>()[i], row * 10);
+            EXPECT_EQ(cols[1].values.data_as<std::string_view>()[i],
+                      "v" + std::to_string(row));
+        }
+    });
+    EXPECT_EQ(row, 8);
+    auto taken = reader.Take(OffsetView::From(offsets.data(), offsets.size()));
+    const auto& cols = std::get<MilvusRecordBatch::Columns>(taken.data);
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        EXPECT_EQ(cols[0].values.data_as<int32_t>()[i], offsets[i] * 10);
+        EXPECT_EQ(cols[1].values.data_as<std::string_view>()[i], strings[i]);
+    }
 
     std::filesystem::remove_all(dir);
 }

@@ -171,6 +171,38 @@ if (MILVUS_USE_PCH)
     endforeach()
 endif()
 
+option( MILVUS_ENABLE_VELOX "Enable Velox execution backend inside milvus_core" OFF )
+if ( MILVUS_ENABLE_VELOX )
+    find_path(VELOX_INCLUDE_DIR velox/vector/ComplexVector.h REQUIRED)
+    find_path(VELOX_XSIMD_INCLUDE_DIR xsimd/xsimd.hpp REQUIRED)
+    find_library(VELOX_LIBRARY velox REQUIRED)
+
+    add_library(milvus_velox OBJECT
+        ../velox/VeloxVectorAdapter.cpp
+        ../velox/MilvusConnector.cpp
+        ../velox/MilvusLookupNode.cpp
+        ../velox/MilvusMvccNode.cpp
+        ../velox/MilvusVectorSearchNode.cpp
+        ../velox/MilvusVeloxPlanTranslator.cpp
+        ../velox/MilvusTaskRunner.cpp
+        ../velox/ScalarIndexPushdown.cpp
+        ../velox/VeloxExecutionBridge.cpp
+    )
+    set_target_properties(milvus_velox PROPERTIES
+        CXX_STANDARD 20 CXX_EXTENSIONS ON)
+    target_include_directories(milvus_velox BEFORE PRIVATE
+        ${VELOX_INCLUDE_DIR}
+        ${VELOX_XSIMD_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../velox)
+    target_compile_options(milvus_velox PRIVATE -march=native)
+    target_link_libraries(milvus_velox PRIVATE
+        milvus_conan_deps knowhere milvus-storage)
+
+    target_compile_definitions(milvus_query PRIVATE MILVUS_ENABLE_VELOX)
+    target_include_directories(milvus_query PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../velox)
+endif()
+
 add_library(milvus_core SHARED
     $<TARGET_OBJECTS:milvus_pb>
     $<TARGET_OBJECTS:milvus_config>
@@ -191,6 +223,7 @@ add_library(milvus_core SHARED
     $<TARGET_OBJECTS:milvus_rescores>
     $<TARGET_OBJECTS:milvus_plan>
     $<TARGET_OBJECTS:milvus_minhash>
+    $<$<BOOL:${MILVUS_ENABLE_VELOX}>:$<TARGET_OBJECTS:milvus_velox>>
 )
 
 set(LINK_TARGETS
@@ -203,6 +236,13 @@ set(LINK_TARGETS
     ${OpenMP_CXX_FLAGS}
     ${CONAN_TARGETS}
     )
+
+if ( MILVUS_ENABLE_VELOX )
+    list(APPEND LINK_TARGETS ${VELOX_LIBRARY})
+    get_filename_component(VELOX_LIBRARY_DIR "${VELOX_LIBRARY}" DIRECTORY)
+    set_property(TARGET milvus_core APPEND PROPERTY BUILD_RPATH "${VELOX_LIBRARY_DIR}")
+    set_property(TARGET milvus_core APPEND PROPERTY INSTALL_RPATH "${VELOX_LIBRARY_DIR}")
+endif()
 
 if (BUILD_SERVER_COVERAGE)
     target_sources(milvus_core PRIVATE coverage/coverage.cpp)

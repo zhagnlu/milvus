@@ -34,6 +34,9 @@
 #include "segcore/SegmentInterface.h"
 #include "segcore/Utils.h"
 #include "storage/ThreadPools.h"
+#ifdef MILVUS_ENABLE_VELOX
+#include "VeloxExecutionBridge.h"
+#endif
 
 namespace milvus::query {
 
@@ -544,6 +547,31 @@ ExecPlanNodeVisitor::visit(VectorPlanNode& node) {
                                                  placeholder.element_level_);
         return;
     }
+
+#ifdef MILVUS_ENABLE_VELOX
+    // L2 Capability Gate dispatch: when Velox search execution is enabled and
+    // no Velox-untracked visitor flags (feature_recorder / expr_cache) are
+    // active, attempt execution via MilvusTaskRunner. Unsupported plans return
+    // std::nullopt and transparently fall back to native ExecuteTask below.
+    if (!options.feature_recorder && !enable_expr_cache_ &&
+        milvus::velox_backend::IsVeloxVectorSearchEnabled()) {
+        auto velox_result =
+            milvus::velox_backend::TryExecuteVectorPlanWithVelox(
+                node,
+                segment,
+                read_schema_,
+                placeholder_group_,
+                timestamp_,
+                collection_ttl_timestamp_,
+                cancel_token_,
+                trace_span_,
+                trace_ctx_);
+        if (velox_result.has_value()) {
+            search_result_opt_ = std::move(*velox_result);
+            return;
+        }
+    }
+#endif
 
     // Construct plan fragment
     auto plan = plan::PlanFragment(node.plannodes_);

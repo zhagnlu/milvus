@@ -34,6 +34,7 @@
 #include "mmap/ChunkedColumn.h"
 #include "mmap/ChunkedColumnFilter.h"
 #include "mmap/ChunkedColumnGroup.h"
+#include "mmap/MilvusSegmentReader.h"
 #include "test_utils/cachinglayer_test_utils.h"
 
 namespace milvus {
@@ -655,6 +656,40 @@ TEST(ColumnInterfaceTest, RowPrefixRequiresCoverageFromSegmentZero) {
         EXPECT_FALSE(column.CoversRowPrefix(nullptr, 6));
         column.PrefetchFrom(nullptr, 1, nullptr);
         EXPECT_TRUE(column.CellsLoaded(&first, 1));
+    }
+}
+
+TYPED_TEST(ColumnInterfaceTest, SegmentReaderMatchesRawAcrossCells) {
+    auto left = TypeParam::Create({{2, 3},
+                                   {{true, false}, {true, true, true}},
+                                   true,
+                                   DataType::INT32,
+                                   true});
+    auto right = TypeParam::Create({{3, 2}, {}, false, DataType::INT32});
+    MilvusSegmentReader reader(nullptr,
+                               5,
+                               {{*left.column, TargetType::Int32},
+                                {*right.column, TargetType::Int32}});
+    int64_t row = 0;
+    reader.Scan(0, 5, 5, [&](int64_t start, const MilvusRecordBatch& batch) {
+        EXPECT_EQ(start, row);
+        const auto& cols = std::get<MilvusRecordBatch::Columns>(batch.data);
+        for (int64_t i = 0; i < batch.num_rows; ++i, ++row) {
+            EXPECT_EQ(!cols[0].validity || cols[0].validity[i], row != 1);
+            if (row != 1) {
+                EXPECT_EQ(cols[0].values.data_as<int32_t>()[i], row);
+            }
+            EXPECT_EQ(cols[1].values.data_as<int32_t>()[i], row);
+        }
+    });
+    EXPECT_EQ(row, 5);
+    int64_t offsets[] = {4, 1, 0, 4};
+    auto taken = reader.Take(OffsetView::From(offsets, 4));
+    const auto& cols = std::get<MilvusRecordBatch::Columns>(taken.data);
+    ASSERT_TRUE(cols[0].validity);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(cols[0].validity[i], offsets[i] != 1);
+        EXPECT_EQ(cols[1].values.data_as<int32_t>()[i], offsets[i]);
     }
 }
 
@@ -3097,6 +3132,66 @@ TEST(ColumnInterfaceTest, VarcharTakeBuildsOnlyRequestedOrderedViews) {
     EXPECT_EQ(*take->Get<std::string_view>(3).value, "alpha");
     ASSERT_EQ(pin_requests->size(), 1u);
     EXPECT_EQ(pin_requests->front(), (std::vector<int64_t>{0}));
+}
+
+TEST(ColumnInterfaceTest, SegmentReaderNullableStringsAcrossCells) {
+    const std::vector<std::string> values{
+        "", "ignored", "longer than an inline string", "tail"};
+    std::vector<std::vector<char>> buffers;
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    for (int i : {0, 2}) {
+        auto payload = BuildStringChunkBuffer({values[i], values[i + 1]});
+        // One validity byte and three padding bytes before aligned offsets.
+        auto& buffer = buffers.emplace_back(4, 0);
+        buffer[0] = i == 0 ? 0x01 : 0x03;
+        buffer.insert(buffer.end(), payload.begin(), payload.end());
+        auto* offsets = reinterpret_cast<uint32_t*>(buffer.data() + 4);
+        for (int j = 0; j <= 2; ++j) {
+            offsets[j] += 4;
+        }
+        chunks.push_back(std::make_unique<StringChunk>(
+            2,
+            buffer.data(),
+            buffer.size(),
+            true,
+            std::make_shared<ChunkMmapGuard>(nullptr, 0, ""),
+            3));
+    }
+    auto translator = std::make_unique<TestChunkTranslator>(
+        std::vector<int64_t>{2, 2}, "reader_strings", std::move(chunks));
+    FieldMeta meta(FieldName("varchar"),
+                   FieldId(kTestFieldId),
+                   DataType::VARCHAR,
+                   true,
+                   std::nullopt);
+    auto slot = cachinglayer::Manager::GetInstance().CreateCacheSlot<Chunk>(
+        std::move(translator), nullptr);
+    ScanCountingStringColumn column(
+        std::move(slot),
+        meta,
+        std::make_shared<std::vector<std::vector<int64_t>>>());
+    MilvusSegmentReader reader(nullptr, 4, {{column, TargetType::StringView}});
+    auto check = [&](const MilvusRecordBatch& batch, int64_t i, int64_t row) {
+        const auto& col = std::get<MilvusRecordBatch::Columns>(batch.data)[0];
+        EXPECT_EQ(!col.validity || col.validity[i], row != 1);
+        if (row != 1) {
+            EXPECT_EQ(col.values.data_as<std::string_view>()[i], values[row]);
+        }
+    };
+    int64_t seen = 0;
+    reader.Scan(0, 4, 3, [&](int64_t start, const MilvusRecordBatch& batch) {
+        EXPECT_EQ(start, seen);
+        for (int64_t i = 0; i < batch.num_rows; ++i) {
+            check(batch, i, seen++);
+        }
+    });
+    EXPECT_EQ(seen, 4);
+    const int64_t offsets[]{2, 1, 0, 3, 2};
+    auto batch = reader.Take(OffsetView::From(offsets, 5));
+    column.ManualEvictCache();
+    for (int i = 0; i < 5; ++i) {
+        check(batch, i, offsets[i]);
+    }
 }
 
 TEST(ColumnInterfaceTest, TakeViewBatchesPreserveOrderAndPinPolicy) {
